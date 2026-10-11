@@ -32,8 +32,8 @@ import type { TypedLine } from './typed-line.js';
 const GEOMETRY_TYPES = IFC_GEOMETRY_TYPES;
 
 /**
- * Placement classes, needed as a separate set only because `keptIds` (the bbox
- * candidate list) is built before the geometry test. All are also members of
+ * Placement classes, kept as a separate set for the type test below (the bbox
+ * candidate list is built after it). All are also members of
  * GEOMETRY_TYPES via IfcObjectPlacement.
  */
 const PLACEMENT_TYPES = new Set([
@@ -191,10 +191,13 @@ export class IfcLoader {
     const allLines = this.api.GetAllLines(modelID);
     const total = allLines.size();
     const records: RawRecord[] = [];
-    // Express ids of kept entities — the candidate set for geometry/bbox
-    // extraction. Only kept (non-geometry, non-placement, non-rel) entities can
-    // become graph nodes, so only they need a bounding box.
-    const keptIds: number[] = [];
+    // Express ids to mesh for bounding boxes: kept entities that carry a shape
+    // (`Representation` set — every IfcProduct with geometry). Handing web-ifc
+    // anything else (property sets and values, quantities, materials, units,
+    // type objects…) meshes nothing but logs "[GetMesh()] unexpected mesh type"
+    // once per id — ~664k lines for a 96 MB file, which floods the worker's
+    // console and stalls the load.
+    const productIds: number[] = [];
     let lastPercent = 0;
 
     for (let i = 0; i < total; i++) {
@@ -209,8 +212,6 @@ export class IfcLoader {
         // Skip geometry and placement types — same as geometry-filter.ts
         if (GEOMETRY_TYPES.has(typeName) || PLACEMENT_TYPES.has(typeName)) continue;
 
-        if (!typeName.startsWith('IFCREL')) keptIds.push(expressID);
-
         const argsStr = argsToString(raw.arguments);
         const record: RawRecord = { id: expressID, type: typeName, args: argsStr };
 
@@ -220,7 +221,10 @@ export class IfcLoader {
         if (!typeName.startsWith('IFCREL')) {
           try {
             const line = this.api.GetLine(modelID, expressID);
-            if (line && typeof line === 'object') record.line = line as TypedLine;
+            if (line && typeof line === 'object') {
+              record.line = line as TypedLine;
+              if ((line as { Representation?: unknown }).Representation) productIds.push(expressID);
+            }
           } catch {
             // Typed read failed — entity falls back to no enriched fields.
           }
@@ -244,7 +248,7 @@ export class IfcLoader {
     // each product's geometry (CPU-heavy) but is the only reliable source of a
     // true world-space extent — the placement chain (element→storey→building→
     // site, with rotation) is baked into web-ifc's flat transformation.
-    const { bboxes, geomStats } = this.computeGeometry(modelID, keptIds, onProgress);
+    const { bboxes, geomStats } = this.computeGeometry(modelID, productIds, onProgress);
 
     this.api.CloseModel(modelID);
     onProgress?.(100, records.length);

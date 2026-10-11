@@ -75,6 +75,11 @@ export async function awaitIngest(modelId: string): Promise<void> {
   if (p) await p;
 }
 
+/** Whether any model's ingest is still running (callers that must not overlap it). */
+export function hasPendingIngests(): boolean {
+  return _ingestPromises.size > 0;
+}
+
 /** Await all pending ingests across all models. */
 export async function awaitAllIngests(): Promise<void> {
   await Promise.all([..._ingestPromises.values()]);
