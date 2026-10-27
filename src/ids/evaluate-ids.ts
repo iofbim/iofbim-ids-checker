@@ -131,15 +131,41 @@ function specCardinalityVerdict(
   }
 }
 
-/** Run every specification in a document; returns results keyed by specId. */
+/**
+ * How far a document check is: `done` of `total` specifications finished and
+ * `current` the one running (its name), with `percent` = done / total.
+ */
+export interface CheckProgress {
+  done: number;
+  total: number;
+  current: string;
+  percent: number;
+}
+
+/** Called before each specification runs, and once more when all are done (`current` empty). */
+export type CheckProgressHandler = (progress: CheckProgress) => void;
+
+const progressOf = (done: number, total: number, current: string): CheckProgress =>
+  ({ done, total, current, percent: Math.round((100 * done) / Math.max(1, total)) });
+
+/**
+ * Run every specification in a document, one at a time; returns results keyed
+ * by specId. `onProgress` hears which specification is running, so a UI can
+ * show "checking i of N". The first one also waits for each model's ingest, so
+ * a just-loaded large model can hold it for a while.
+ */
 export async function evaluateDocument(
   specs: IdsSpecification[],
   modelIds: string[],
+  onProgress?: CheckProgressHandler,
 ): Promise<Record<string, SpecResult>> {
   const out: Record<string, SpecResult> = {};
-  for (const spec of specs) {
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i]!;
+    onProgress?.(progressOf(i, specs.length, spec.name));
     out[spec.id] = await evaluateSpec(spec, modelIds);
   }
+  onProgress?.(progressOf(specs.length, specs.length, ''));
   return out;
 }
 

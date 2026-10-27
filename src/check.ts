@@ -17,7 +17,7 @@ import { restoreModel, serializeModel, StaleSnapshotError } from './db/snapshot.
 import { deleteCachedModel, readCachedModel, writeCachedModel, type CachedModelInfo } from './model-cache.js';
 import { awaitIngest, dropModel } from './db/client.js';
 import { ingestModel } from './db/ingest.js';
-import { evaluateDocument } from './ids/evaluate-ids.js';
+import { evaluateDocument, type CheckProgressHandler } from './ids/evaluate-ids.js';
 import { parseIds } from './ids/parse-ids.js';
 import type { IdsDocument, SpecResult } from './ids/types.js';
 import type { IfcEntity, ParsedModel, Triple } from './parser/types.js';
@@ -123,10 +123,18 @@ export async function unloadIfcModel(modelId: string): Promise<void> {
   await dropModel(modelId);
 }
 
-/** Parses an IDS document and checks every specification against the given models. */
-export async function checkIds(idsXml: string, modelIds: string[], fallbackTitle = 'IDS'): Promise<{ document: IdsDocument; results: Record<string, SpecResult> }> {
+/**
+ * Parses an IDS document and checks every specification against the given models,
+ * telling `onProgress` which specification is running.
+ */
+export async function checkIds(
+  idsXml: string,
+  modelIds: string[],
+  fallbackTitle = 'IDS',
+  onProgress?: CheckProgressHandler,
+): Promise<{ document: IdsDocument; results: Record<string, SpecResult> }> {
   const document = parseIds(idsXml, fallbackTitle);
-  for (const modelId of modelIds) await awaitIngest(modelId);
-  const results = await evaluateDocument(document.specifications, modelIds);
+  // evaluateSpec waits for each model's ingest, so progress shows from the start
+  const results = await evaluateDocument(document.specifications, modelIds, onProgress);
   return { document, results };
 }
