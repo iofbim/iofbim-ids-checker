@@ -45,8 +45,11 @@
  *   1.08 — predefined property sets (IfcDoorPanelProperties, …) ingest one
  *          pset_properties row per schema attribute, so the IDS property facet
  *          can address them like any other property.
+ *   1.09 — representation contexts (IfcGeometricRepresentationContext and its
+ *          SubContext) kept as entities instead of being filtered as geometry,
+ *          so an IDS entity facet finds them.
  */
-export const PARSER_VERSION = '1.08';
+export const PARSER_VERSION = '1.09';
 
 /**
  * One authored value of a multi-valued IfcProperty* subtype

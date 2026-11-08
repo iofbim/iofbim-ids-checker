@@ -217,13 +217,16 @@ describe('extractFromRecords — geometry exclusion', () => {
     expect(m.entities.has(2)).toBe(false);
   });
 
-  // Styling values are IDS-addressable resources, not representation geometry:
+  // Styling values and representation contexts are IDS-addressable resources, not geometry:
   // attribute facets target them (IfcSurfaceStyleRendering.DiffuseColour, …).
   it.each([
     ['IFCSURFACESTYLEREFRACTION', '#2=IFCSURFACESTYLEREFRACTION(42.,$);'],
     ['IFCSURFACESTYLERENDERING',  '#2=IFCSURFACESTYLERENDERING(#3,0.5,$,$,$,$,$,$,$,$);'],
     ['IFCCOLOURRGB',              '#2=IFCCOLOURRGB($,1.,0.,0.);'],
-  ])('keeps styling value %s as an entity', (_name, line) => {
+    // Representation contexts are IDS entity-facet targets, not geometry
+    ['IFCGEOMETRICREPRESENTATIONCONTEXT', "#2=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#3,$);"],
+    ['IFCGEOMETRICREPRESENTATIONSUBCONTEXT', "#2=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#4,$,.MODEL_VIEW.,$);"],
+  ])('keeps IDS-addressable resource %s as an entity', (_name, line) => {
     const text = makeIfc(["#1=IFCPROJECT('p1',$,'P',$,$,$,$,(),$);", line]);
     const m = extract(text);
     expect(m.entities.has(2)).toBe(true);

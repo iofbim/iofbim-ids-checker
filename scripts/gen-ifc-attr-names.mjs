@@ -41,14 +41,16 @@ const OUT = resolve(__dirname, '../src/parser/ifc-attr-names.generated.ts');
  * IfcColourSpecification) are deliberately NOT roots: they are attribute-bearing
  * resources an IDS attribute facet must be able to address
  * (IfcSurfaceStyleRendering.DiffuseColour, IfcSurfaceStyleRefraction.RefractionIndex,
- * IfcColourRgb, …), not representation geometry.
+ * IfcColourRgb, …), not representation geometry. Likewise representation
+ * contexts (IfcGeometricRepresentationContext + SubContext): a handful per file,
+ * attribute-bearing (ContextType, Precision, TrueNorth) and a common IDS
+ * entity-facet target, so they stay entities.
  */
 const GEOMETRY_ROOTS = [
   'IfcRepresentationItem',          // all curves, surfaces, solids, points, topology
   'IfcProfileDef',                  // cross-section profiles
   'IfcObjectPlacement',             // IfcLocalPlacement / IfcGridPlacement / IfcLinearPlacement
   'IfcRepresentation',              // IfcShapeRepresentation / IfcTopologyRepresentation / …
-  'IfcRepresentationContext',       // IfcGeometricRepresentationContext (+ SubContext)
   'IfcProductRepresentation',       // IfcProductDefinitionShape, IfcMaterialDefinitionRepresentation
   'IfcRepresentationMap',           // the mapped-geometry source block
   'IfcOrientedEdge',                // topology; not under IfcRepresentationItem in 4X3
