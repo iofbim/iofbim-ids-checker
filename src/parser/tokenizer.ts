@@ -190,16 +190,35 @@ const NAME_AT_ARG0 = new Set([
   'IFCMATERIALPROFILE',
   // IfcMaterial sets — Name at arg[0]
   'IFCMATERIALLAYERSET', 'IFCMATERIALCONSTITUENTSET', 'IFCMATERIALPROFILESET',
+  // IfcMaterialProperties(Name, Description, Properties, Material) — IFC4+
+  'IFCMATERIALPROPERTIES',
 ]);
+
+/**
+ * Types whose Name sits at neither arg[0] nor arg[2], so neither default applies.
+ *
+ * ingest takes a property set's `pset_name` from the entity's name, so getting this wrong
+ * does not merely mislabel a node — the IDS property facet looks for a set that is no longer
+ * called what the file calls it, and the check fails (BUG-2 / ADR 0001 D2).
+ */
+const NAME_ARG_INDEX: Record<string, number> = {
+  // IfcExtendedMaterialProperties(Material, ExtendedProperties, Description, Name) — IFC2X3.
+  // The IFC4 replacement, IfcMaterialProperties, reordered every attribute.
+  IFCEXTENDEDMATERIALPROPERTIES: 3,
+};
 
 /**
  * Extract the display name from a STEP args string.
  * IfcRoot subtypes: Name at arg[2].
  * IfcProperty* / IfcQuantity* / IfcMaterial*: Name at arg[0].
+ * A handful of types sit at neither index: see {@link NAME_ARG_INDEX}.
  * Uses decodeArg so both quoted ('foo') and bare LABEL strings are handled.
+ *
+ * Only the positional path needs this. A record with a typed line reads `Name` by attribute
+ * name, which is right in every schema that spells the attribute `Name` at all.
  */
 export function extractName(type: string, args: string[]): string | null {
-  const idx = NAME_AT_ARG0.has(type) ? 0 : 2;
+  const idx = NAME_ARG_INDEX[type] ?? (NAME_AT_ARG0.has(type) ? 0 : 2);
   return decodeArg(args[idx] ?? '');
 }
 

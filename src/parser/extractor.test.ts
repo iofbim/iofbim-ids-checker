@@ -651,3 +651,54 @@ END-ISO-10303-21;`;
     expect(m.schema).toBe('IFC4');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Property sets attached to a material (BUG-2 / ADR 0001 D2)
+// ---------------------------------------------------------------------------
+
+describe('material property sets', () => {
+  // IFC4+: IfcMaterialProperties(Name, Description, Properties, Material).
+  // The set points at the material, so the material → set edge must be emitted reversed,
+  // and with the same predicate ingest already walks for element and type property sets.
+  it('links an IFC4 material to its property set and that set to its properties', () => {
+    const { triples, entities } = extract(makeIfc([
+      "#19=IFCMATERIAL('Concrete',$,$);",
+      "#20=IFCPROPERTYSINGLEVALUE('Foo',$,IFCLABEL('Bar'),$);",
+      "#21=IFCMATERIALPROPERTIES('Custom_Pset',$,(#20),#19);",
+    ]));
+    expect(triples).toEqual(expect.arrayContaining([
+      { subject: 19, predicate: 'hasPropertySet', object: 21 },
+      { subject: 21, predicate: 'hasProperty', object: 20 },
+    ]));
+    // ingest takes pset_name from the set entity's Name, so it has to survive extraction.
+    expect(entities.get(21)?.name).toBe('Custom_Pset');
+  });
+
+  // IFC2X3: IfcExtendedMaterialProperties(Material, ExtendedProperties, Description, Name)
+  // — every attribute at a different index from the IFC4 spelling.
+  it('links an IFC2X3 material to its extended property set', () => {
+    const { triples, entities } = extract([
+      'ISO-10303-21;', 'HEADER;', "FILE_SCHEMA(('IFC2X3'));", 'ENDSEC;', 'DATA;',
+      "#19=IFCMATERIAL('Concrete');",
+      "#20=IFCPROPERTYSINGLEVALUE('Foo',$,IFCLABEL('Bar'),$);",
+      "#21=IFCEXTENDEDMATERIALPROPERTIES(#19,(#20),$,'Custom_Pset');",
+      'ENDSEC;', 'END-ISO-10303-21;',
+    ].join('\n'));
+    expect(triples).toEqual(expect.arrayContaining([
+      { subject: 19, predicate: 'hasPropertySet', object: 21 },
+      { subject: 21, predicate: 'hasProperty', object: 20 },
+    ]));
+    expect(entities.get(21)?.name).toBe('Custom_Pset');
+  });
+
+  it('emits no material edge when the set references a material that was filtered out', () => {
+    const { triples } = extract(makeIfc([
+      "#20=IFCPROPERTYSINGLEVALUE('Foo',$,IFCLABEL('Bar'),$);",
+      "#21=IFCMATERIALPROPERTIES('Custom_Pset',$,(#20),#99);",
+    ]));
+    expect(triples.filter((t) => t.predicate === 'hasPropertySet')).toEqual([]);
+    expect(triples).toEqual(expect.arrayContaining([
+      { subject: 21, predicate: 'hasProperty', object: 20 },
+    ]));
+  });
+});

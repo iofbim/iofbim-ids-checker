@@ -589,6 +589,17 @@ const SYNTHETIC_RULES: Record<string, SyntheticRule[]> = {
     { argIndex: 2, predicate: 'hasMaterialClassification', isList: false },
   ],
 
+  // Property sets attached to an IfcMaterial rather than to an element. The IDS property
+  // facet addresses these exactly like any other property set — the suite applies
+  // `<entity><name>IFCMATERIAL` and then requires `Custom_Pset.Foo` on it — so they are
+  // emitted with the same `hasProperty` predicate and need nothing special downstream.
+  // The material → set edge is reversed, and is emitted below.
+  //
+  //  - IFCMATERIALPROPERTIES         (IFC4+)   args: [Name, Description, Properties, Material]
+  //  - IFCEXTENDEDMATERIALPROPERTIES (IFC2X3)  args: [Material, ExtendedProperties, Description, Name]
+  IFCMATERIALPROPERTIES:         [{ argIndex: 2, predicate: 'hasProperty', isList: true }],
+  IFCEXTENDEDMATERIALPROPERTIES: [{ argIndex: 1, predicate: 'hasProperty', isList: true }],
+
   // Property sets / quantities
   IFCPROPERTYSET:           [{ argIndex: 4, predicate: 'hasProperty',   isList: true }],
   IFCELEMENTQUANTITY:       [{ argIndex: 5, predicate: 'hasQuantity',   isList: true }],
@@ -632,6 +643,26 @@ function buildSyntheticTriples(
     const parentId = refId(args[3] ?? '');
     if (parentId !== null && entities.has(parentId)) {
       triples.push({ subject: parentId, predicate: 'hasClassificationReference', object: rec.id });
+    }
+  }
+
+  // IfcMaterial → its property set. The set points at the material, not the other way round,
+  // so the edge is emitted reversed here; `hasPropertySet` is deliberate rather than a new
+  // predicate, because ingest already walks hasPropertySet → hasProperty into
+  // pset_properties and the row lands on the material's own entity_id, which is what an IDS
+  // property facet on IFCMATERIAL selects. The Material attribute sits at a different arg in
+  // each schema (see the rules above).
+  const MATERIAL_ARG: Record<string, number> = {
+    IFCMATERIALPROPERTIES: 3,
+    IFCEXTENDEDMATERIALPROPERTIES: 0,
+  };
+  for (const rec of records) {
+    const argIndex = MATERIAL_ARG[rec.type];
+    if (argIndex === undefined) continue;
+    if (!entities.has(rec.id)) continue;
+    const materialId = refId(splitArgs(rec.args)[argIndex] ?? '');
+    if (materialId !== null && entities.has(materialId)) {
+      triples.push({ subject: materialId, predicate: 'hasPropertySet', object: rec.id });
     }
   }
 
