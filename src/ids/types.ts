@@ -114,13 +114,31 @@ export interface PartOfFacet {
   entity?: EntityFacet | undefined;
 }
 
+/**
+ * A facet this build does not understand — an element where IDS 1.0 defines six facets and
+ * this was none of them, so it is either a newer spec revision or a malformed file.
+ *
+ * It is a facet kind of its own rather than something that quietly never matches. A facet
+ * that never matches makes nothing applicable, nothing applicable satisfies an optional or
+ * prohibited specification, and the specification is then reported as a pass — so the old
+ * degrade-to-never-match turned "we do not support this" into "your model is fine". Being a
+ * member of the union also means the compiler, not a reviewer, finds every switch that has
+ * to decide what to do with it.
+ */
+export interface UnsupportedFacet {
+  kind: 'unsupported';
+  /** The element name as it appeared, for the message shown to the user. */
+  element: string;
+}
+
 export type IdsFacet =
   | EntityFacet
   | AttributeFacet
   | PropertyFacet
   | ClassificationFacet
   | MaterialFacet
-  | PartOfFacet;
+  | PartOfFacet
+  | UnsupportedFacet;
 
 // ---------------------------------------------------------------------------
 // Requirement wrapper — a facet with a cardinality
@@ -237,5 +255,17 @@ export interface SpecResult {
    * satisfied.
    */
   cardinalityReason?: string | undefined;
+  /**
+   * Set when the specification could **not be evaluated** — the query threw, or it uses a
+   * facet this build does not support. The entity lists are then empty and mean nothing, and
+   * {@link cardinalitySatisfied} is false so that no reader can take silence for agreement.
+   *
+   * This exists because the rest of this type can only say applicable / passed / failed /
+   * cardinality, so before it every failure had to disguise itself as one of those — and it
+   * landed on the quietest, "nothing applicable", which an optional or prohibited
+   * specification reports as a pass. An error is not a verdict and must not be able to
+   * impersonate one.
+   */
+  error?: string | undefined;
   durationMs: number;
 }

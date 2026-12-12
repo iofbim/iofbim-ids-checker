@@ -30,6 +30,27 @@ export async function evaluateSpec(
   modelIds: string[],
 ): Promise<SpecResult> {
   const t0 = performance.now();
+
+  // Precompute requirement labels once (model-independent).
+  const reqLabels = spec.requirements.map((r) => requirementLabel(r.facet, r.cardinality));
+
+  // A facet this build does not understand is not a check that finds nothing — it is a check
+  // that did not happen. Settled before a database is even opened, so that no part of the
+  // specification reports a verdict the rest of it cannot stand behind.
+  const unsupported = [...spec.applicability, ...spec.requirements.map((r) => r.facet)]
+    .filter((f) => f.kind === 'unsupported')
+    .map((f) => (f as { element: string }).element);
+  if (unsupported.length > 0) {
+    const names = [...new Set(unsupported)].map((e) => `"${e}"`).join(', ');
+    return notEvaluated(
+      spec,
+      reqLabels,
+      `This specification uses ${unsupported.length === 1 ? 'a facet' : 'facets'} this version ` +
+        `does not support (${names}), so it was not checked.`,
+      performance.now() - t0,
+    );
+  }
+
   const db = await getDb();
   await Promise.all(modelIds.map((m) => awaitIngest(m)));
 
@@ -38,8 +59,8 @@ export async function evaluateSpec(
   const failed: Uid[] = [];
   const outcomes: Record<Uid, EntityOutcome> = {};
 
-  // Precompute requirement labels once (model-independent).
-  const reqLabels = spec.requirements.map((r) => requirementLabel(r.facet, r.cardinality));
+  /** Errors from the queries themselves, one per model that failed. */
+  const queryErrors: string[] = [];
 
   for (const modelId of modelIds) {
     const conn = await db.connect();
@@ -86,10 +107,26 @@ export async function evaluateSpec(
         await stmt.close();
       }
     } catch (err) {
+      // Logged for a developer and carried on the result for the user. Without the second
+      // half, a thrown query left an empty result whose cardinality an optional or prohibited
+      // specification reports as a pass: an error wearing a verdict's clothes.
       console.error(`[ids] spec "${spec.name}" failed for model ${modelId}:`, err);
+      queryErrors.push(err instanceof Error ? err.message : String(err));
     } finally {
       await conn.close();
     }
+  }
+
+  if (queryErrors.length > 0) {
+    const detail = [...new Set(queryErrors)].join('; ');
+    return notEvaluated(
+      spec,
+      reqLabels,
+      `The check could not run: ${detail}. Nothing about this specification was verified.`,
+      performance.now() - t0,
+      // Entities found before the failure are deliberately dropped: a partial applicable list
+      // invites exactly the reading this whole change exists to prevent.
+    );
   }
 
   const card = specCardinalityVerdict(spec.cardinality, applicable.length);
@@ -230,6 +267,32 @@ function buildSpecSql(spec: IdsSpecification, modelId: string): { sql: string; p
   return { sql, params: [...reqParams, modelId, ...applParams] };
 }
 
+/**
+ * The result of a specification that was not evaluated.
+ *
+ * `cardinalitySatisfied` is false on purpose. An optional specification's cardinality is
+ * satisfied by anything at all, and a prohibited one's by nothing at all, so leaving the
+ * cardinality to speak for an empty result is what let an error read as a pass.
+ */
+function notEvaluated(
+  spec: IdsSpecification,
+  requirements: string[],
+  error: string,
+  durationMs: number,
+): SpecResult {
+  return {
+    specId: spec.id,
+    applicable: [],
+    passed: [],
+    failed: [],
+    outcomes: {},
+    requirements,
+    cardinalitySatisfied: false,
+    error,
+    durationMs,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Labels
 // ---------------------------------------------------------------------------
@@ -249,6 +312,8 @@ function requirementLabel(facet: import('./types.js').IdsFacet, cardinality: str
       return `${prefix}Material ${facet.value ? rLabel(facet.value) : ''}`.trim();
     case 'partOf':
       return `${prefix}Part of ${facet.relation || 'relation'}`;
+    case 'unsupported':
+      return `Unsupported facet "${facet.element}"`;
   }
 }
 

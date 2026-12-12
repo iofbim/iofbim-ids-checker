@@ -173,8 +173,9 @@ function parseFacet(el: Element): IdsFacet {
     case 'partof':
       return parsePartOfFacet(el);
     default:
-      // Unknown facet — degrade to an attribute presence check that never matches.
-      return { kind: 'attribute', name: { kind: 'simpleValue', value: '' } };
+      // Not understood, and said so. Degrading this to an attribute check that never matches
+      // used to make the specification report a pass; see UnsupportedFacet.
+      return { kind: 'unsupported', element: local(el) };
   }
 }
 

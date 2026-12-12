@@ -85,8 +85,15 @@ export function specProgress(result: SpecResult): SpecProgress {
  * A specification is not applicable: no applicable element and its cardinality
  * is satisfied. A missing result counts as not applicable; a `required` spec
  * with zero applicable elements is a cardinality failure, so it is **not** N/A.
+ *
+ * A specification that could not be evaluated is never N/A either, so an error can never be
+ * filtered off the screen as though it were a quiet success (ADR 0002). `notEvaluated` also
+ * leaves `cardinalitySatisfied` false, which would be enough on its own — but a guarantee
+ * this load-bearing should be stated by the predicate rather than left to a convention two
+ * files away.
  */
 export function isNotApplicable(result: SpecResult | undefined): boolean {
   if (!result) return true;
+  if (result.error) return false;
   return result.applicable.length === 0 && result.cardinalitySatisfied;
 }

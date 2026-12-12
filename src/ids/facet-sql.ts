@@ -195,6 +195,19 @@ export function restrictionToSql(
 // Facet → SQL predicate (evaluated against entity alias `e`)
 // ---------------------------------------------------------------------------
 
+/**
+ * Thrown when a facet cannot be turned into SQL. evaluateSpec checks for unsupported facets
+ * before it builds a query, so reaching this is a bug rather than bad input — but it throws
+ * rather than inventing a predicate, because every predicate it could invent would be a
+ * claim about the model that nobody checked.
+ */
+export class UnsupportedFacetError extends Error {
+  constructor(element: string) {
+    super(`Unsupported IDS facet "${element}"`);
+    this.name = 'UnsupportedFacetError';
+  }
+}
+
 export function facetToSql(facet: IdsFacet): SqlPredicate {
   switch (facet.kind) {
     case 'entity':        return entitySql(facet);
@@ -203,6 +216,7 @@ export function facetToSql(facet: IdsFacet): SqlPredicate {
     case 'classification':return classificationSql(facet);
     case 'material':      return materialSql(facet);
     case 'partOf':        return partOfSql(facet);
+    case 'unsupported':   throw new UnsupportedFacetError(facet.element);
   }
 }
 
@@ -216,6 +230,7 @@ export function facetToSql(facet: IdsFacet): SqlPredicate {
  * optional one written anyway always passes.
  */
 export function facetAnchorSql(facet: IdsFacet): SqlPredicate {
+  if (facet.kind === 'unsupported') throw new UnsupportedFacetError(facet.element);
   switch (facet.kind) {
     case 'attribute': {
       const attrName = facet.name.kind === 'simpleValue' ? facet.name.value : '';
