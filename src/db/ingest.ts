@@ -86,6 +86,7 @@ async function insertEntities(
   const names:          (string | null)[] = [];
   const globalIds:      (string | null)[] = [];
   const globalIdsCanon: (string | null)[] = [];
+  const ifcSchemas:     (string | null)[] = [];
   const descriptions:   (string | null)[] = [];
   const objectTypes:    (string | null)[] = [];
   const tags:           (string | null)[] = [];
@@ -113,6 +114,7 @@ async function insertEntities(
     modelIds.push(model.modelId);
     entityIds.push(id);
     ifcTypes.push(e.type);
+    ifcSchemas.push(model.schema || null);
     names.push(e.name ?? null);
     globalIds.push(e.globalId ?? null);
     globalIdsCanon.push(canonicalizeGlobalId(e.globalId));
@@ -136,6 +138,7 @@ async function insertEntities(
     model_id:        modelIds,
     entity_id:       new Int32Array(entityIds),
     ifc_type:        ifcTypes,
+    ifc_schema:      ifcSchemas,
     name:            names,
     global_id:       globalIds,
     global_id_canonical: globalIdsCanon,

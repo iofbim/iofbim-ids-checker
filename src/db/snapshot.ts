@@ -14,8 +14,14 @@
 import { getDb } from './client.js';
 import { MATERIALIZED_TABLES } from './schema.js';
 
-/** 'IDC1': entities with empty_attrs (parser 1.03) */
-export const SNAPSHOT_MAGIC = 0x49444331;
+/**
+ * Bump whenever a materialized table's columns change, so models cached in a browser from an
+ * older build are rejected (StaleSnapshotError) and re-parsed instead of failing an insert.
+ *
+ * 'IDC1': entities with empty_attrs (parser 1.03)
+ * 'IDC2': entities with ifc_schema (the IFC2X3 occurrence/type mapping needs it)
+ */
+export const SNAPSHOT_MAGIC = 0x49444332;
 
 function u32(value: number): Uint8Array {
   const buf = new Uint8Array(4);

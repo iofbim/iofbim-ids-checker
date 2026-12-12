@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS entities (
   model_id            VARCHAR NOT NULL,
   entity_id           INTEGER NOT NULL,
   ifc_type            VARCHAR NOT NULL,
+  -- The model's own IFC schema, from the file header ('IFC2X3', 'IFC4', 'IFC4X3_ADD2').
+  -- Repeated per row rather than kept in a models table: DuckDB compresses it to nothing,
+  -- and every query that needs it already has an entities row in hand. The IFC2X3
+  -- occurrence/type mapping in ids/facet-sql.ts is scoped with it.
+  ifc_schema          VARCHAR,
   name                VARCHAR,
   global_id           VARCHAR,   -- raw authored GlobalId (22-char or expanded)
   global_id_canonical VARCHAR,   -- normalized lowercase hyphenated GUID (PC C2.1)

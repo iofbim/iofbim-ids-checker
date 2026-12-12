@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { facetToSql, facetToValueSql, restrictionToSql } from './facet-sql.js';
-import type { IdsFacet } from './types.js';
+import type { IdsFacet, IdsValueRestriction } from './types.js';
+import { IFC2X3_TYPE_MAP } from './ifc2x3-type-map.generated.js';
 
 describe('restrictionToSql', () => {
   it('undefined restriction → presence check', () => {
@@ -105,8 +106,10 @@ describe('facetToSql', () => {
     expect(p.sql).toContain('FROM entity_attributes ea');
     expect(p.sql).toContain("'objecttype', 'elementtype', 'processtype', 'resourcetype'");
     expect(p.sql).toContain("= 'USERDEFINED'");
-    // name, then the enum and the user string are each bound once.
+    // name, then the enum and the user string are each bound once. IFCWALL exists in IFC2X3,
+    // so it matches no mapping row and carries no mapping SQL or extra parameter.
     expect(p.params).toEqual(['IFCWALL', 'SOLIDWALL', 'SOLIDWALL']);
+    expect(p.sql).not.toContain('m.ids_name');
   });
 
   it('non-Tier-1 attribute → EXISTS over entity_attributes, name bound', () => {
@@ -373,5 +376,75 @@ describe('facetToValueSql', () => {
     expect(facetToValueSql({ kind: 'classification' })).toBeNull();
     expect(facetToValueSql({ kind: 'entity', name: { kind: 'simpleValue', value: 'IFCWALL' } })).toBeNull();
     expect(facetToValueSql({ kind: 'partOf', relation: 'IFCRELAGGREGATES' })).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// IFC2X3 occurrence/type mapping (BUG-3 / ADR 0001 D3)
+// ---------------------------------------------------------------------------
+
+describe('IFC2X3 occurrence/type mapping', () => {
+  const entityFacet = (name: IdsValueRestriction): IdsFacet => ({ kind: 'entity', name });
+
+  it('matches the specific class directly or as an IFC2X3 occurrence/type pair', () => {
+    const p = facetToSql(entityFacet({ kind: 'simpleValue', value: 'IFCAIRTERMINAL' }));
+    // Still matches an IFC4 IfcAirTerminal …
+    expect(p.sql).toContain('e.ifc_type = ?');
+    // … and, only in an IFC2X3 model, an IfcFlowTerminal typed by an IfcAirTerminalType.
+    expect(p.sql).toContain("upper(e.ifc_schema) = 'IFC2X3'");
+    expect(p.sql).toContain("('IFCAIRTERMINAL','IFCFLOWTERMINAL','IFCAIRTERMINALTYPE')");
+    expect(p.sql).toContain('upper(e.ifc_type) = m.occurrence_class');
+    expect(p.sql).toContain('upper(ty.ifc_type) = m.type_class');
+    expect(p.params).toEqual(['IFCAIRTERMINAL', 'IFCAIRTERMINAL']);
+  });
+
+  it('applies a pattern restriction to the mapping table too, not only to ifc_type', () => {
+    const p = facetToSql(entityFacet({ kind: 'pattern', pattern: 'IFCAIRTERMINAL' }));
+    // Two regexp_full_match calls: one on the entity's class, one on the mapped name. This is
+    // what lets a pattern or enumeration reach the mapping without a second regex engine.
+    expect(p.sql.match(/regexp_full_match/g)).toHaveLength(2);
+    expect(p.sql).toContain('regexp_full_match(m.ids_name, ?)');
+  });
+
+  it('carries every published row, so a class is never silently unmapped', () => {
+    // The generated table is the contract: 57 rows over 11 occurrence classes.
+    const rows = Object.entries(IFC2X3_TYPE_MAP);
+    expect(rows).toHaveLength(57);
+    expect(new Set(rows.map(([, [occurrence]]) => occurrence)).size).toBe(11);
+    for (const [idsName, [occurrence, typeClass]] of rows) {
+      expect(idsName).toMatch(/^IFC[A-Z0-9]+$/);
+      expect(occurrence).toMatch(/^IFC[A-Z0-9]+$/);
+      // Every row's type class is the IDS name plus TYPE, except where the schema disagrees —
+      // which is exactly why the table is published rather than computed from the name.
+      expect(typeClass).toMatch(/^IFC[A-Z0-9]+TYPE$/);
+    }
+    expect(IFC2X3_TYPE_MAP.IFCAIRTERMINAL).toEqual(['IFCFLOWTERMINAL', 'IFCAIRTERMINALTYPE']);
+    expect(IFC2X3_TYPE_MAP.IFCPUMP).toEqual(['IFCFLOWMOVINGDEVICE', 'IFCPUMPTYPE']);
+  });
+
+  it('leaves a class IFC2X3 already has out of the mapping, and out of the SQL', () => {
+    expect(IFC2X3_TYPE_MAP.IFCWALL).toBeUndefined();
+    expect(IFC2X3_TYPE_MAP.IFCDOOR).toBeUndefined();
+    // No mapping row can match, so the facet is spelled exactly as it was before the mapping
+    // existed — not even a disjunction with a false branch, which would cost the scan its
+    // filter pushdown on every facet in the run.
+    const p = facetToSql(entityFacet({ kind: 'simpleValue', value: 'IFCWALL' }));
+    expect(p.sql).toBe('e.ifc_type = ?');
+  });
+
+  it('narrows an enumeration to the rows it names', () => {
+    const p = facetToSql(entityFacet({
+      kind: 'enumeration',
+      values: ['IFCWALL', 'IFCAIRTERMINAL'],
+    }));
+    expect(p.sql).toContain("('IFCAIRTERMINAL','IFCFLOWTERMINAL','IFCAIRTERMINALTYPE')");
+    expect(p.sql).not.toContain('IFCPUMPTYPE');
+  });
+
+  it('narrows a pattern with the same translation the pattern match uses', () => {
+    // IFCPUMP and IFCPIPESEGMENT are both mapped; IFCPUMP alone matches.
+    const p = facetToSql(entityFacet({ kind: 'pattern', pattern: 'IFCP[AU]MP' }));
+    expect(p.sql).toContain("('IFCPUMP','IFCFLOWMOVINGDEVICE','IFCPUMPTYPE')");
+    expect(p.sql).not.toContain('IFCPIPESEGMENTTYPE');
   });
 });

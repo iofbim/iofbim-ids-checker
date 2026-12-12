@@ -10,7 +10,8 @@
  * {@link evaluateSpec} in evaluate-ids.ts assembles and runs the SQL.
  */
 
-import { xsdToRe2 } from './xsd-regex.js';
+import { xsdToJs, xsdToRe2 } from './xsd-regex.js';
+import { IFC2X3_TYPE_MAP } from './ifc2x3-type-map.generated.js';
 import { MEASURE_UNIT_TYPE } from '../parser/units.js';
 import type {
   IdsFacet,
@@ -290,6 +291,94 @@ function resolvedUserDefinedTypeSql(alias: string): string {
     LIMIT 1)`;
 }
 
+type MappedRow = readonly [string, readonly [string, string]];
+
+/**
+ * The mapping rows an entity-facet name could possibly select.
+ *
+ * Narrowing in JS first is not an optimization detail: left to SQL, the correlated subquery
+ * below is planned for every candidate entity of every entity facet in the run, which cost
+ * ~2.8x on the full buildingSMART suite (93s → 262s) to serve four IFC2X3 cases. A facet
+ * naming IFCWALL cannot match any row, so it should carry no mapping SQL at all, and one
+ * naming IFCAIRTERMINAL needs exactly one row rather than 57.
+ *
+ * A pattern is tested against the row names with the same XSD-to-regex translation the
+ * pattern branch uses, so narrowing cannot disagree with matching. If the pattern will not
+ * compile in JS, every row is kept: a slow correct answer beats a fast wrong one.
+ */
+function mappedRowsFor(name: IdsValueRestriction): MappedRow[] {
+  const all = Object.entries(IFC2X3_TYPE_MAP) as MappedRow[];
+  const row = (key: string): MappedRow[] => {
+    const hit = IFC2X3_TYPE_MAP[key];
+    return hit ? [[key, hit]] : [];
+  };
+  switch (name.kind) {
+    case 'simpleValue':
+      return row(name.value);
+    case 'enumeration':
+      return name.values.flatMap(row);
+    case 'pattern': {
+      let re: RegExp;
+      try {
+        re = new RegExp(`^(?:${xsdToJs(name.pattern)})$`, 'u');
+      } catch {
+        return all;
+      }
+      return all.filter(([key]) => re.test(key));
+    }
+    // A class name constrained by length or numeric bounds is strange but legal, and nothing
+    // here can rule a row out, so none is ruled out.
+    default:
+      return all;
+  }
+}
+
+/**
+ * SQL: the entity is an IFC2X3 occurrence/type pair standing in for a class that IFC2X3 does
+ * not have.
+ *
+ * IFC2X3 has no IfcAirTerminal: a diffuser is an IfcFlowTerminal whose type object is an
+ * IfcAirTerminalType. An entity facet naming IFCAIRTERMINAL is meant to match that pair, and
+ * buildingSMART publishes the whole correspondence as a table (57 rows, 11 occurrence
+ * classes) — generated into IFC2X3_TYPE_MAP rather than transcribed.
+ *
+ * The table is joined in as a VALUES list and the facet's *own* restriction is applied to its
+ * name column, so a facet naming the class matches, and so does one naming it by pattern or
+ * enumeration — no second regex engine, and nothing to keep in step with restrictionToSql.
+ * Both the keys and the class names are generated uppercase /^IFC\w+$/ identifiers, which is
+ * why they can be inlined as literals.
+ *
+ * Scoped to IFC2X3 models: in IFC4 the specific classes exist, the generic occurrence/type
+ * pairing is deprecated, and reading one as the specific class would be this tool quietly
+ * disagreeing with the schema the file declares.
+ */
+function ifc2x3MappedEntitySql(facet: EntityFacet): SqlPredicate | null {
+  const rows = mappedRowsFor(facet.name);
+  // null, not a false predicate: an unmatchable `OR 1=0` still turns a plain column compare
+  // into an OR expression, which costs the scan its filter pushdown. A facet that cannot
+  // reach the mapping must come out of here spelled exactly as it was before the mapping
+  // existed.
+  if (rows.length === 0) return null;
+  const values = rows
+    .map(([idsName, [occurrence, typeClass]]) => `('${idsName}','${occurrence}','${typeClass}')`)
+    .join(', ');
+  const onName = restrictionToSql('m.ids_name', facet.name);
+  return {
+    sql: `(upper(e.ifc_schema) = 'IFC2X3' AND EXISTS (
+      SELECT 1 FROM (VALUES ${values}) AS m(ids_name, occurrence_class, type_class)
+      WHERE (${onName.sql})
+        AND upper(e.ifc_type) = m.occurrence_class
+        AND EXISTS (
+          SELECT 1 FROM triples dt
+          JOIN entities ty ON ty.model_id = dt.model_id AND ty.entity_id = dt.subject
+          WHERE dt.model_id = e.model_id
+            AND dt.predicate = 'IfcRelDefinesByType'
+            AND dt.object = e.entity_id
+            AND upper(ty.ifc_type) = m.type_class)))`,
+    params: onName.params,
+  };
+}
+
 /**
  * Entity facet: the entity class AND, when a predefinedType restriction is
  * present, its resolved predefined type. When the resolved enum is USERDEFINED
@@ -298,7 +387,14 @@ function resolvedUserDefinedTypeSql(alias: string): string {
  * Predefined Types").
  */
 function entitySql(facet: EntityFacet): SqlPredicate {
-  const namePred = restrictionToSql('e.ifc_type', facet.name);
+  const direct = restrictionToSql('e.ifc_type', facet.name);
+  const mapped = ifc2x3MappedEntitySql(facet);
+  // The predefinedType half needs no counterpart: predefinedTypeSourceIdSql already prefers
+  // the type object's PredefinedType, which under IFC2X3 is where the value lives anyway.
+  const namePred: SqlPredicate = mapped === null ? direct : {
+    sql: `((${direct.sql}) OR ${mapped.sql})`,
+    params: [...direct.params, ...mapped.params],
+  };
   if (!facet.predefinedType) return namePred;
 
   const enumVal = resolvedPredefinedTypeSql('e');
