@@ -19,6 +19,11 @@
  * Because attributes are read by name, the same code is correct across
  * IFC2X3 / IFC4 / IFC4X3 — there is no `[7]/[8]/[9]` Tag guessing or
  * "scan the last four args for an enum" PredefinedType heuristic.
+ *
+ * With one exception, which {@link readRenamedString} handles: where IFC *renamed* an
+ * attribute between schemas, web-ifc presents the name the file's own schema uses, so a
+ * by-name read of the IFC4 name finds nothing in an IFC2X3 model. Reading by name is
+ * schema-robust about attribute *order*, not about attribute *names*.
  */
 
 /** A web-ifc typed line object as returned by `GetLine` (named attributes). */
@@ -96,6 +101,38 @@ export function isEmptyString(line: TypedLine | undefined, key: string): boolean
   if (isBoxed(raw) && raw.type === 5 /* REF */) return false;
   const v = unwrap(raw);
   return typeof v === 'string' && v.trim() === '';
+}
+
+/**
+ * Attributes IFC renamed between schemas, keyed by the name IFC4 onwards uses, with the
+ * older names that mean the same thing.
+ *
+ * Keep this small and evidence-led: the positional reads are overwhelmingly right (205 of
+ * 214 IFC2X3 conformance cases passed before this map existed), so only attributes that are
+ * read **by name** and that IFC actually renamed belong here. Should it grow past a dozen
+ * entries, that is the signal to read a real IFC2X3 attribute table instead
+ * (ADR 0001 D4 in the IDS tool repository).
+ */
+const RENAMED_ATTRIBUTES: Record<string, readonly string[]> = {
+  // IfcExternalReference.Identification — IfcClassificationReference, IfcDocumentReference and
+  // IfcLibraryReference — was `ItemReference` in IFC2X3. Without the alias every IFC2X3
+  // classification code reads as null, so `entities.identification` is NULL and an IDS
+  // classification facet matching on a code can never pass.
+  Identification: ['ItemReference'],
+};
+
+/**
+ * {@link readString}, also trying the names older schemas used for the same attribute.
+ * Use it for any curated field whose attribute IFC has renamed.
+ */
+export function readRenamedString(line: TypedLine | undefined, key: string): string | null {
+  const direct = readString(line, key);
+  if (direct !== null) return direct;
+  for (const older of RENAMED_ATTRIBUTES[key] ?? []) {
+    const aliased = readString(line, older);
+    if (aliased !== null) return aliased;
+  }
+  return null;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { unwrap, readString, readEnum, readRef, type TypedLine } from './typed-line.js';
+import { unwrap, readString, readRenamedString, readEnum, readRef, type TypedLine } from './typed-line.js';
 import { recordToEntity, type RawRecord } from './tokenizer.js';
 
 // web-ifc value/enum/handle box shapes.
@@ -108,5 +108,37 @@ describe('recordToEntity — typed line path (schema-robust)', () => {
     const e = recordToEntity(rec);
     expect(e.qtyValue).toBe('12.5');
     expect(e.rawAttributes?.find(a => a.name === 'AreaValue')?.value).toBe('12.5');
+  });
+  // BUG-4: reading by name is robust about attribute *order*, not attribute *names*.
+  // IfcClassificationReference.Identification is `ItemReference` in IFC2X3, so an IFC2X3
+  // model's classification codes all read as null and no classification facet matching a
+  // code could pass. See ADR 0001 D4 in the IDS tool repository.
+  it('reads an attribute IFC renamed between schemas under either name', () => {
+    const ifc4: TypedLine = { Location: null, Identification: label('11'), Name: null, ReferencedSource: ref(19) };
+    const ifc2x3: TypedLine = { Location: null, ItemReference: label('11'), Name: null, ReferencedSource: ref(19) };
+    expect(readRenamedString(ifc4, 'Identification')).toBe('11');
+    expect(readRenamedString(ifc2x3, 'Identification')).toBe('11');
+    // The plain reader is why the IFC2X3 case was null before the alias existed.
+    expect(readString(ifc2x3, 'Identification')).toBeNull();
+  });
+
+  it('prefers the current name when a line somehow carries both', () => {
+    const both: TypedLine = { Identification: label('new'), ItemReference: label('old') };
+    expect(readRenamedString(both, 'Identification')).toBe('new');
+  });
+
+  it('does not invent an alias for an attribute that is simply absent', () => {
+    expect(readRenamedString({ Name: label('x') }, 'Identification')).toBeNull();
+    expect(readRenamedString({ Name: label('x') }, 'Tag')).toBeNull();
+  });
+
+  it('carries the IFC2X3 classification code onto the entity', () => {
+    const rec: RawRecord = {
+      id: 27,
+      type: 'IFCCLASSIFICATIONREFERENCE',
+      args: '',
+      line: { Location: null, ItemReference: label('11'), Name: null, ReferencedSource: ref(19) },
+    };
+    expect(recordToEntity(rec).identification).toBe('11');
   });
 });

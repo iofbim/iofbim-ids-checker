@@ -1,6 +1,6 @@
 import type { IfcEntity, RawAttribute, PropertySubtypeValue } from './types.js';
 import type { TypedLine } from './typed-line.js';
-import { readString, readEnum, unwrap, isEmptyString, readRef, readTypedValue, readValueType } from './typed-line.js';
+import { readString, readRenamedString, readEnum, unwrap, isEmptyString, readRef, readTypedValue, readValueType } from './typed-line.js';
 
 export interface RawRecord {
   id: number;
@@ -723,7 +723,8 @@ export function recordToEntity(rec: RawRecord): IfcEntity {
   const objectType = line ? readString(line, 'ObjectType') : extractObjectType(type, args);
   if (objectType) entity.objectType = objectType;
 
-  const identification = line ? readString(line, 'Identification') : extractIdentification(type, args);
+  // `Identification` is `ItemReference` in IFC2X3; readRenamedString tries both.
+  const identification = line ? readRenamedString(line, 'Identification') : extractIdentification(type, args);
   if (identification) entity.identification = identification;
 
   const tag = line ? readString(line, 'Tag') : extractTag(type, args);
