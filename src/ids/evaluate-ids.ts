@@ -17,9 +17,57 @@
 
 import { getDb, awaitIngest } from '../db/client.js';
 import { facetAnchorSql, facetToSql, facetToValueSql } from './facet-sql.js';
+import type { SqlContext } from './facet-sql.js';
 import type { IdsSpecification, SpecResult, EntityOutcome, FailureReason, Uid, RequirementCheck } from './types.js';
+import type * as duckdb from '@duckdb/duckdb-wasm';
 
 const uid = (modelId: string, entityId: number): Uid => `${modelId}:${entityId}`;
+
+/**
+ * The IFC schema a loaded model declares, upper case, or undefined when it cannot be read as
+ * a single value. Memoized: `modelId` is a content hash, so a model that is dropped and
+ * ingested again is the same file, and a spec-per-model lookup would otherwise repeat this
+ * for every specification in the document.
+ *
+ * Only ever used to leave SQL out ({@link SqlContext}), so a miss costs speed, not meaning.
+ */
+const _schemaByModel = new Map<string, string | undefined>();
+
+async function sqlContextFor(db: duckdb.AsyncDuckDB, modelId: string): Promise<SqlContext> {
+  if (!_schemaByModel.has(modelId)) {
+    let schema: string | undefined;
+    try {
+      const conn = await db.connect();
+      try {
+        const stmt = await conn.prepare(
+          'SELECT DISTINCT upper(ifc_schema) AS s FROM entities WHERE model_id = ? LIMIT 2',
+        );
+        try {
+          const rows = (await stmt.query(modelId)).toArray() as { s: unknown }[];
+          // Two rows means the model disagrees with itself; none means it is not loaded yet.
+          // Either way the schema is unknown, and the predicate stays the general one.
+          if (rows.length === 1 && rows[0]?.s != null) schema = String(rows[0].s);
+        } finally {
+          await stmt.close();
+        }
+      } finally {
+        await conn.close();
+      }
+    } catch {
+      schema = undefined; // an unreadable schema is not a reason to fail the check
+    }
+    _schemaByModel.set(modelId, schema);
+  }
+  const schema = _schemaByModel.get(modelId);
+  // `exactOptionalPropertyTypes`: an unknown schema is an absent key, not an explicit
+  // undefined — the two must read the same to every caller that checks for one.
+  return schema === undefined ? {} : { ifcSchema: schema };
+}
+
+/** Forget a model's cached schema (call when a model is unloaded). */
+export function forgetModelSqlContext(modelId: string): void {
+  _schemaByModel.delete(modelId);
+}
 
 /**
  * Validate one specification against the given models. Entities with no
@@ -63,9 +111,10 @@ export async function evaluateSpec(
   const queryErrors: string[] = [];
 
   for (const modelId of modelIds) {
+    const ctx = await sqlContextFor(db, modelId);
     const conn = await db.connect();
     try {
-      const { sql, params } = buildSpecSql(spec, modelId);
+      const { sql, params } = buildSpecSql(spec, modelId, ctx);
       const stmt = await conn.prepare(sql);
       try {
         const res = await stmt.query(...params);
@@ -215,7 +264,11 @@ export async function evaluateDocument(
  * column per requirement. Applicability facets are ANDed into the WHERE clause;
  * requirement predicates become SELECT-list boolean expressions.
  */
-function buildSpecSql(spec: IdsSpecification, modelId: string): { sql: string; params: unknown[] } {
+function buildSpecSql(
+  spec: IdsSpecification,
+  modelId: string,
+  ctx: SqlContext = {},
+): { sql: string; params: unknown[] } {
   // DuckDB binds `?` left-to-right across the whole SQL *text*. The SELECT list
   // (requirement predicates) is emitted BEFORE the WHERE clause, so requirement
   // params must come first, then the WHERE's model_id, then applicability params.
@@ -226,7 +279,7 @@ function buildSpecSql(spec: IdsSpecification, modelId: string): { sql: string; p
   const reqCols: string[] = [];
   const reqParams: unknown[] = [];
   spec.requirements.forEach((req, i) => {
-    const p = facetToSql(req.facet);
+    const p = facetToSql(req.facet, ctx);
     // CASE WHEN … THEN true ELSE false so the boolean is materialized per row.
     reqCols.push(`CASE WHEN (${p.sql}) THEN true ELSE false END AS req${i}`);
     reqParams.push(...p.params);
@@ -239,7 +292,7 @@ function buildSpecSql(spec: IdsSpecification, modelId: string): { sql: string; p
 
     // Optional requirements also need to know whether their subject is there at all
     if (req.cardinality === 'optional') {
-      const a = facetAnchorSql(req.facet);
+      const a = facetAnchorSql(req.facet, ctx);
       reqCols.push(`CASE WHEN (${a.sql}) THEN true ELSE false END AS anc${i}`);
       reqParams.push(...a.params);
     }
@@ -248,7 +301,7 @@ function buildSpecSql(spec: IdsSpecification, modelId: string): { sql: string; p
   const applParts: string[] = [];
   const applParams: unknown[] = [];
   for (const facet of spec.applicability) {
-    const p = facetToSql(facet);
+    const p = facetToSql(facet, ctx);
     applParts.push(`(${p.sql})`);
     applParams.push(...p.params);
   }

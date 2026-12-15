@@ -17,7 +17,7 @@ import { restoreModel, serializeModel, StaleSnapshotError } from './db/snapshot.
 import { deleteCachedModel, readCachedModel, writeCachedModel, type CachedModelInfo } from './model-cache.js';
 import { awaitIngest, dropModel } from './db/client.js';
 import { ingestModel } from './db/ingest.js';
-import { evaluateDocument, type CheckProgressHandler } from './ids/evaluate-ids.js';
+import { evaluateDocument, forgetModelSqlContext, type CheckProgressHandler } from './ids/evaluate-ids.js';
 import { parseIds } from './ids/parse-ids.js';
 import type { IdsDocument, SpecResult } from './ids/types.js';
 import type { IfcEntity, ParsedModel, Triple } from './parser/types.js';
@@ -121,6 +121,7 @@ export async function restoreCachedModel(modelId: string): Promise<LoadedIfcMode
 /** Removes a model's rows from the checker's database. */
 export async function unloadIfcModel(modelId: string): Promise<void> {
   await dropModel(modelId);
+  forgetModelSqlContext(modelId);
 }
 
 /**

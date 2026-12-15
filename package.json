@@ -1,6 +1,6 @@
 {
   "name": "@iofbim/ids-checker",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Check IFC models against buildingSMART IDS in the browser (web-ifc + DuckDB-WASM). Shared by IofBIM IFC Graph and the IDS authoring tool.",
   "license": "Apache-2.0",
   "private": true,

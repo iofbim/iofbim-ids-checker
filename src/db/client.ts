@@ -46,6 +46,25 @@ export function getDb(): Promise<duckdb.AsyncDuckDB> {
   return _dbPromise;
 }
 
+/**
+ * Settings applied to the database once, before the schema exists.
+ *
+ * DuckDB-WASM runs in-memory with no temporary directory, so an intermediate that outgrows
+ * the heap cannot be offloaded to disk — it ends the check outright:
+ *
+ *   Out of Memory Error: could not allocate block of size 256.0 KiB (3.1 GiB/3.1 GiB used)
+ *
+ * Insertion-order preservation is the one large buffer that can be given up for nothing here.
+ * Every consumer reads rows by key (`evaluateSpec` keys outcomes by `entity_id`, snapshots
+ * round-trip a table at a time and are re-read by `model_id`), and any query whose output
+ * order is part of its meaning says so with ORDER BY. Keeping it on makes DuckDB buffer whole
+ * pipelines to hand rows back in insertion order, which on a large model is hundreds of MB
+ * spent on an order nothing reads.
+ */
+const SESSION_SETTINGS = [
+  'SET preserve_insertion_order=false',
+] as const;
+
 async function initDb(): Promise<duckdb.AsyncDuckDB> {
   const bundle = await duckdb.selectBundle(makeBundle());
   const workerUrl = bundle.mainWorker!;
@@ -54,6 +73,15 @@ async function initDb(): Promise<duckdb.AsyncDuckDB> {
   const db = new duckdb.AsyncDuckDB(logger, worker);
   await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
   const conn = await db.connect();
+  // A build that does not know a setting must not cost the app its database: the checker
+  // works (and runs out of memory) exactly as before without them.
+  for (const stmt of SESSION_SETTINGS) {
+    try {
+      await conn.query(stmt);
+    } catch (err) {
+      console.warn(`[checker] could not apply "${stmt}":`, err);
+    }
+  }
   await initSchema(conn);
   await conn.close();
   return db;

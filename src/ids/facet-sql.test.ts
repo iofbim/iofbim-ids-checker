@@ -103,13 +103,43 @@ describe('facetToSql', () => {
     expect(p.sql).toContain('dt.object = e.entity_id');
     expect(p.sql).toContain("upper(ty.predefined_type) <> 'NOTDEFINED'");
     // … and USERDEFINED falls back to the user-supplied type string.
-    expect(p.sql).toContain('FROM entity_attributes ea');
+    expect(p.sql).toContain('LEFT JOIN entity_attributes sa');
     expect(p.sql).toContain("'objecttype', 'elementtype', 'processtype', 'resourcetype'");
     expect(p.sql).toContain("= 'USERDEFINED'");
-    // name, then the enum and the user string are each bound once. IFCWALL exists in IFC2X3,
-    // so it matches no mapping row and carries no mapping SQL or extra parameter.
-    expect(p.params).toEqual(['IFCWALL', 'SOLIDWALL', 'SOLIDWALL']);
+    // … and when no type defines one, from the entity's own materialized column.
+    expect(p.sql).toContain('e.predefined_type = ?');
+    // The name, then each case's enum and user string. IFCWALL exists in IFC2X3, so it matches
+    // no mapping row and carries no mapping SQL or extra parameter.
+    expect(p.params).toEqual(['IFCWALL', 'SOLIDWALL', 'SOLIDWALL', 'SOLIDWALL', 'SOLIDWALL']);
     expect(p.sql).not.toContain('m.ids_name');
+  });
+
+  // What ran a browser out of memory was not the number of joins but their nesting: a
+  // correlated subquery inside another one, which DuckDB answers with a delimited join instead
+  // of a streaming one. On a 22k-entity model holding 49 MiB of rows it exhausted 3.1 GiB.
+  // Both properties below are the fix; neither is visible in a result, so only a test holds them.
+  it('resolves the predefined type without nesting one correlated subquery in another', () => {
+    const facetWith = (predefinedType: any): IdsFacet => ({
+      kind: 'entity',
+      name: { kind: 'simpleValue', value: 'IFCWALL' },
+      predefinedType,
+    });
+    const typeEdges = (sql: string) => [...sql.matchAll(/IfcRelDefinesByType/g)].length;
+
+    const simple = facetToSql(facetWith({ kind: 'simpleValue', value: 'SOLIDWALL' }));
+    // One semi-join for "the type defines it", one anti-join for "no type does" — and no
+    // reference to the outer row from inside either, which is what nesting would produce.
+    expect(typeEdges(simple.sql)).toBe(2);
+    expect(simple.sql).not.toContain('COALESCE');
+
+    // An enumeration repeats its column once per value. The joins must not follow it: before
+    // this, every extra value added another copy of the type lookup.
+    const enumerated = facetToSql(facetWith({
+      kind: 'enumeration',
+      values: ['SOLIDWALL', 'PARTITIONING', 'USERDEFINED', 'ELEMENTEDWALL', 'PLUMBINGWALL'],
+    }));
+    expect(typeEdges(enumerated.sql)).toBe(2);
+    expect(enumerated.sql.split('s.predefined_type = ?').length - 1).toBe(5);
   });
 
   it('non-Tier-1 attribute → EXISTS over entity_attributes, name bound', () => {

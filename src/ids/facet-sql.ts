@@ -30,6 +30,20 @@ export interface SqlPredicate {
   params: unknown[];
 }
 
+/**
+ * What the caller knows about the models the predicate will run against.
+ *
+ * Only ever used to leave SQL *out*. A predicate built without a context must be the one that
+ * is correct for any model, so forgetting to pass one costs speed and never meaning.
+ */
+export interface SqlContext {
+  /**
+   * The IFC schema every model in this run declares, upper case (IFC2X3, IFC4, IFC4X3_ADD2),
+   * or undefined when they disagree or it is unknown.
+   */
+  ifcSchema?: string;
+}
+
 /** Column map for attribute-name facets → entities columns. */
 const ATTR_COL: Record<string, string> = {
   name: 'e.name',
@@ -208,9 +222,9 @@ export class UnsupportedFacetError extends Error {
   }
 }
 
-export function facetToSql(facet: IdsFacet): SqlPredicate {
+export function facetToSql(facet: IdsFacet, ctx: SqlContext = {}): SqlPredicate {
   switch (facet.kind) {
-    case 'entity':        return entitySql(facet);
+    case 'entity':        return entitySql(facet, ctx);
     case 'attribute':     return attributeSql(facet);
     case 'property':      return propertySql(facet);
     case 'classification':return classificationSql(facet);
@@ -229,7 +243,7 @@ export function facetToSql(facet: IdsFacet): SqlPredicate {
  * Entity and partOf have no optional state in IDS; their anchor is the facet itself, so an
  * optional one written anyway always passes.
  */
-export function facetAnchorSql(facet: IdsFacet): SqlPredicate {
+export function facetAnchorSql(facet: IdsFacet, ctx: SqlContext = {}): SqlPredicate {
   if (facet.kind === 'unsupported') throw new UnsupportedFacetError(facet.element);
   switch (facet.kind) {
     case 'attribute': {
@@ -256,54 +270,85 @@ export function facetAnchorSql(facet: IdsFacet): SqlPredicate {
     };
     case 'material':       return materialSql({ ...facet, value: undefined });
     case 'entity':
-    case 'partOf':         return facetToSql(facet);
+    case 'partOf':         return facetToSql(facet, ctx);
   }
 }
 
+/** The attributes an entity carries its user-defined type string in, whichever kind it is. */
+const USER_DEFINED_TYPE_ATTRS = "('objecttype', 'elementtype', 'processtype', 'resourcetype')";
+
+/** The `entity_attributes` rows holding `alias`'s user-defined type string. */
+function userDefinedTypeJoinSql(alias: string, ea: string): string {
+  return `${ea}.model_id = ${alias}.model_id AND ${ea}.entity_id = ${alias}.entity_id
+        AND lower(${ea}.attr_name) IN ${USER_DEFINED_TYPE_ATTRS}
+        AND ${ea}.value IS NOT NULL AND ${ea}.value <> ''`;
+}
+
+/** SQL: some IfcTypeObject related to `e` defines a predefined type (`ty` is that type). */
+const TYPE_DEFINES_PREDEFINED = `SELECT 1 FROM triples dt
+      JOIN entities ty ON ty.model_id = dt.model_id AND ty.entity_id = dt.subject
+      WHERE dt.model_id = e.model_id
+        AND dt.predicate = 'IfcRelDefinesByType'
+        AND dt.object = e.entity_id
+        AND ty.predefined_type IS NOT NULL
+        AND upper(ty.predefined_type) <> 'NOTDEFINED'`;
+
 /**
- * SQL scalar: the entity that supplies the IDS predefined type for `alias`.
+ * The entity's resolved predefined type satisfies `restr`.
  *
- * Per UserManual/entity-facet.md a typed occurrence takes the value from its
- * IfcTypeObject when that type defines one; a type "defines" a predefined type
- * when its PredefinedType is set and not NOTDEFINED (USERDEFINED counts — the
- * value is then its ElementType/ProcessType/ResourceType). When the type leaves
- * it undefined (or there is no type) the value comes from the occurrence, which
- * is how an occurrence "overrides" the type. The extractor stores
- * IfcRelDefinesByType as (subject = type, object = occurrence).
+ * Per UserManual/entity-facet.md a typed occurrence takes the value from its IfcTypeObject when
+ * that type defines one; a type "defines" a predefined type when its PredefinedType is set and
+ * not NOTDEFINED (USERDEFINED counts — the value is then its ElementType/ProcessType/
+ * ResourceType). When the type leaves it undefined, or there is no type, the value comes from
+ * the occurrence, which is how an occurrence "overrides" the type. The extractor stores
+ * IfcRelDefinesByType as (subject = type, object = occurrence). Where the resolved enum is
+ * USERDEFINED the user-supplied type string is acceptable in its place, and that string lives
+ * in the `entity_attributes` side table, not in the `object_type` column — a type object keeps
+ * it under ElementType rather than ObjectType.
+ *
+ * Written as the two cases rather than as "resolve the source, then read it", because **every
+ * subquery here is correlated to `e` and to nothing further out**. The natural phrasing —
+ * `(SELECT predefined_type FROM entities WHERE entity_id = COALESCE((SELECT … type …), e.entity_id))`
+ * — nests one correlated subquery inside another, and DuckDB cannot flatten that into a
+ * streaming join: it builds a delimited join whose intermediate, on a 22k-entity model holding
+ * 49 MiB of rows, exhausted a 3.1 GiB budget. DuckDB-WASM has no temporary directory to offload
+ * to, so that is not a slow check but a failed one. Two single-level semi-joins over the same
+ * `triples` edge cost a hash table each and stream.
+ *
+ * Where several type objects define a predefined type for one occurrence — which IFC does not
+ * intend and a sound model does not contain — the facet is satisfied if any of them matches,
+ * rather than by whichever row a scan reached first.
  */
-function predefinedTypeSourceIdSql(alias: string): string {
-  return `COALESCE(
-    (SELECT dt.subject FROM triples dt
-     JOIN entities ty ON ty.model_id = dt.model_id AND ty.entity_id = dt.subject
-     WHERE dt.model_id = ${alias}.model_id
-       AND dt.predicate = 'IfcRelDefinesByType'
-       AND dt.object = ${alias}.entity_id
-       AND ty.predefined_type IS NOT NULL
-       AND upper(ty.predefined_type) <> 'NOTDEFINED'
-     LIMIT 1),
-    ${alias}.entity_id)`;
-}
+function predefinedTypeMatchSql(restr: IdsValueRestriction): SqlPredicate {
+  // The type's value, read off the type the edge leads to.
+  const fromTypeEnum = restrictionToSql('s.predefined_type', restr);
+  const fromTypeUser = restrictionToSql('sa.value', restr);
+  // The entity's own value: a materialized column, with the string still in the side table.
+  const ownEnum = restrictionToSql('e.predefined_type', restr);
+  const ownUser = restrictionToSql('ea.value', restr);
 
-/** SQL scalar: the resolved PredefinedType enum value for `alias`. */
-function resolvedPredefinedTypeSql(alias: string): string {
-  return `(SELECT s.predefined_type FROM entities s
-    WHERE s.model_id = ${alias}.model_id
-      AND s.entity_id = ${predefinedTypeSourceIdSql(alias)})`;
-}
-
-/**
- * SQL scalar: the resolved user-defined type string for `alias` — the
- * `ObjectType` of an occurrence, or the `ElementType` / `ProcessType` /
- * `ResourceType` of a type object (all live in the `entity_attributes` side
- * table, not in the `object_type` column).
- */
-function resolvedUserDefinedTypeSql(alias: string): string {
-  return `(SELECT ea.value FROM entity_attributes ea
-    WHERE ea.model_id = ${alias}.model_id
-      AND ea.entity_id = ${predefinedTypeSourceIdSql(alias)}
-      AND lower(ea.attr_name) IN ('objecttype', 'elementtype', 'processtype', 'resourcetype')
-      AND ea.value IS NOT NULL AND ea.value <> ''
-    LIMIT 1)`;
+  return {
+    sql: `(
+      EXISTS (
+        SELECT 1 FROM triples dt
+        JOIN entities s ON s.model_id = dt.model_id AND s.entity_id = dt.subject
+        LEFT JOIN entity_attributes sa ON ${userDefinedTypeJoinSql('s', 'sa')}
+        WHERE dt.model_id = e.model_id
+          AND dt.predicate = 'IfcRelDefinesByType'
+          AND dt.object = e.entity_id
+          AND s.predefined_type IS NOT NULL
+          AND upper(s.predefined_type) <> 'NOTDEFINED'
+          AND ((${fromTypeEnum.sql})
+            OR (upper(s.predefined_type) = 'USERDEFINED' AND sa.value IS NOT NULL AND (${fromTypeUser.sql}))))
+      OR (
+        NOT EXISTS (${TYPE_DEFINES_PREDEFINED})
+        AND ((${ownEnum.sql})
+          OR (upper(e.predefined_type) = 'USERDEFINED' AND EXISTS (
+                SELECT 1 FROM entity_attributes ea
+                WHERE ${userDefinedTypeJoinSql('e', 'ea')}
+                  AND (${ownUser.sql}))))))`,
+    params: [...fromTypeEnum.params, ...fromTypeUser.params, ...ownEnum.params, ...ownUser.params],
+  };
 }
 
 type MappedRow = readonly [string, readonly [string, string]];
@@ -366,8 +411,18 @@ function mappedRowsFor(name: IdsValueRestriction): MappedRow[] {
  * Scoped to IFC2X3 models: in IFC4 the specific classes exist, the generic occurrence/type
  * pairing is deprecated, and reading one as the specific class would be this tool quietly
  * disagreeing with the schema the file declares.
+ *
+ * That scoping is also why the caller's known schema matters. `upper(e.ifc_schema) = 'IFC2X3'`
+ * decides the row, but it does not decide the *plan*: DuckDB flattens the correlated EXISTS
+ * below into a join against `triples` ⋈ `entities` whether or not any row can satisfy the
+ * guard, so an IFC4X3 model still pays for a join it cannot use — once per entity facet, and
+ * for a 59-class enumeration against a 40-row mapping that join is one of the largest
+ * intermediates in the run. In a browser, where DuckDB-WASM holds everything in memory and
+ * can offload nothing to disk, that is the difference between a check and an out-of-memory
+ * error. When the caller knows the model is not IFC2X3 the branch is left out entirely.
  */
-function ifc2x3MappedEntitySql(facet: EntityFacet): SqlPredicate | null {
+function ifc2x3MappedEntitySql(facet: EntityFacet, ctx: SqlContext): SqlPredicate | null {
+  if (ctx.ifcSchema !== undefined && ctx.ifcSchema !== 'IFC2X3') return null;
   const rows = mappedRowsFor(facet.name);
   // null, not a false predicate: an unmatchable `OR 1=0` still turns a plain column compare
   // into an OR expression, which costs the scan its filter pushdown. A facet that cannot
@@ -401,9 +456,9 @@ function ifc2x3MappedEntitySql(facet: EntityFacet): SqlPredicate | null {
  * acceptable (UserManual/entity-facet.md "Examples of interpering IFC
  * Predefined Types").
  */
-function entitySql(facet: EntityFacet): SqlPredicate {
+function entitySql(facet: EntityFacet, ctx: SqlContext): SqlPredicate {
   const direct = restrictionToSql('e.ifc_type', facet.name);
-  const mapped = ifc2x3MappedEntitySql(facet);
+  const mapped = ifc2x3MappedEntitySql(facet, ctx);
   // The predefinedType half needs no counterpart: predefinedTypeSourceIdSql already prefers
   // the type object's PredefinedType, which under IFC2X3 is where the value lives anyway.
   const namePred: SqlPredicate = mapped === null ? direct : {
@@ -412,17 +467,10 @@ function entitySql(facet: EntityFacet): SqlPredicate {
   };
   if (!facet.predefinedType) return namePred;
 
-  const enumVal = resolvedPredefinedTypeSql('e');
-  const userVal = resolvedUserDefinedTypeSql('e');
-  const onEnum = restrictionToSql(enumVal, facet.predefinedType);
-  const onUser = restrictionToSql(userVal, facet.predefinedType);
+  const pt = predefinedTypeMatchSql(facet.predefinedType);
   return {
-    sql:
-      `(${namePred.sql}) AND (` +
-      `(${onEnum.sql})` +
-      ` OR (upper(${enumVal}) = 'USERDEFINED' AND ${userVal} IS NOT NULL AND (${onUser.sql}))` +
-      `)`,
-    params: [...namePred.params, ...onEnum.params, ...onUser.params],
+    sql: `(${namePred.sql}) AND ${pt.sql}`,
+    params: [...namePred.params, ...pt.params],
   };
 }
 
