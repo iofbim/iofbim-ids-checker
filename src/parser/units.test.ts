@@ -142,6 +142,15 @@ describe('resolveValueUnit — measure-driven unit for single-value properties',
     expect(u!.label).toBe('MILLIMETRE');
     expect(u!.siFactor).toBeCloseTo(1e-3);
   });
+
+  it('gives mass in kilograms', () => {
+    const unit = (prefix: ReturnType<typeof enumTok> | null) => resolveValueUnit('IFCQUANTITYWEIGHT', { Unit: null }, resolveUnits([
+      unitRec(2, 'IFCSIUNIT', { UnitType: enumTok('MASSUNIT'), Prefix: prefix, Name: enumTok('GRAM') }),
+      unitRec(3, 'IFCUNITASSIGNMENT', { Units: [ref(2)] }),
+    ]))!.siFactor;
+    expect(unit(enumTok('KILO'))).toBeCloseTo(1);
+    expect(unit(null)).toBeCloseTo(1e-3);
+  });
 });
 
 describe('SI normalization keeps full precision in the store', () => {

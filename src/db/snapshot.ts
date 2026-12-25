@@ -20,8 +20,9 @@ import { MATERIALIZED_TABLES } from './schema.js';
  *
  * 'IDC1': entities with empty_attrs (parser 1.03)
  * 'IDC2': entities with ifc_schema (the IFC2X3 occurrence/type mapping needs it)
+ * 'IDC3': entities with the shape_* columns (parser 2.01)
  */
-export const SNAPSHOT_MAGIC = 0x49444332;
+export const SNAPSHOT_MAGIC = 0x49444333;
 
 function u32(value: number): Uint8Array {
   const buf = new Uint8Array(4);

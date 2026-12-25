@@ -278,7 +278,7 @@ export function facetAnchorSql(facet: IdsFacet, ctx: SqlContext = {}): SqlPredic
 const USER_DEFINED_TYPE_ATTRS = "('objecttype', 'elementtype', 'processtype', 'resourcetype')";
 
 /** The `entity_attributes` rows holding `alias`'s user-defined type string. */
-function userDefinedTypeJoinSql(alias: string, ea: string): string {
+export function userDefinedTypeJoinSql(alias: string, ea: string): string {
   return `${ea}.model_id = ${alias}.model_id AND ${ea}.entity_id = ${alias}.entity_id
         AND lower(${ea}.attr_name) IN ${USER_DEFINED_TYPE_ATTRS}
         AND ${ea}.value IS NOT NULL AND ${ea}.value <> ''`;
@@ -319,7 +319,7 @@ const TYPE_DEFINES_PREDEFINED = `SELECT 1 FROM triples dt
  * intend and a sound model does not contain — the facet is satisfied if any of them matches,
  * rather than by whichever row a scan reached first.
  */
-function predefinedTypeMatchSql(restr: IdsValueRestriction): SqlPredicate {
+export function predefinedTypeMatchSql(restr: IdsValueRestriction): SqlPredicate {
   // The type's value, read off the type the edge leads to.
   const fromTypeEnum = restrictionToSql('s.predefined_type', restr);
   const fromTypeUser = restrictionToSql('sa.value', restr);

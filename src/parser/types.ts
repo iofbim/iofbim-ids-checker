@@ -48,8 +48,13 @@
  *   1.09 — representation contexts (IfcGeometricRepresentationContext and its
  *          SubContext) kept as entities instead of being filtered as geometry,
  *          so an IDS entity facet finds them.
+ *   2.01 — app 2.0. Volume and areas measured on each element's mesh (shape-facts.ts).
+ *          Mass is normalized to kilograms, the SI base unit; it was grams.
  */
-export const PARSER_VERSION = '1.09';
+export const PARSER_VERSION = '2.01';
+
+import type { ShapeFacts } from './shape-facts.js';
+export type { ShapeFacts };
 
 /**
  * One authored value of a multi-valued IfcProperty* subtype
@@ -119,6 +124,8 @@ export interface IfcEntity {
   uniqueVertexCount?: number;
   /** Number of placed geometry parts composing this product's mesh. */
   meshPartCount?: number;
+  /** Volume and areas measured on the same mesh (shape-facts.ts). Never an authored quantity. */
+  shape?: ShapeFacts;
   /** Decoded property value — the aggregate display for a multi-valued property */
   propValue?: string | null;
   /**

@@ -90,9 +90,11 @@ function resolveSIUnit(line: TypedLine): ResolvedUnit {
   const unitType = readEnum(line, 'UnitType');
   const baseLabel = SI_UNIT_LABEL[siName] ?? siName.replace(/_/g, ' ');
   const power = dimensionPower(siName);
-  const siFactor = prefix && SI_PREFIX[prefix] !== undefined
+  const siFactor = (prefix && SI_PREFIX[prefix] !== undefined
     ? Math.pow(SI_PREFIX[prefix]!, power)
-    : 1;
+    : 1)
+    // The one SI unit whose base carries a prefix: IDS and SI compare mass in kilograms.
+    * (siName === 'GRAM' ? 1e-3 : 1);
   return { label: prefixedLabel(prefix, baseLabel), siFactor, unitType };
 }
 

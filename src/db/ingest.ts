@@ -9,7 +9,7 @@
 
 import { tableFromArrays, tableToIPC } from 'apache-arrow';
 import * as duckdb from '@duckdb/duckdb-wasm';
-import type { ParsedModel, IfcEntity } from '../parser/types.js';
+import type { ParsedModel, IfcEntity, ShapeFacts } from '../parser/types.js';
 import { getDb, setIngestPromise } from './client.js';
 import { MATERIALIZED_TABLES } from './schema.js';
 import { canonicalizeGlobalId } from '../parser/guid.js';
@@ -108,6 +108,7 @@ async function insertEntities(
   const triCounts:    (number | null)[] = [];
   const uniqVerts:    (number | null)[] = [];
   const meshParts:    (number | null)[] = [];
+  const shapes:       (ShapeFacts | null)[] = [];
 
   for (const [id, e] of model.entities) {
     if (e.type.toUpperCase().startsWith('IFCREL')) continue;
@@ -132,7 +133,11 @@ async function insertEntities(
     triCounts.push(e.triangleCount ?? null);
     uniqVerts.push(e.uniqueVertexCount ?? null);
     meshParts.push(e.meshPartCount ?? null);
+    shapes.push(e.shape ?? null);
   }
+
+  const doubles = (get: (s: ShapeFacts) => number | null): (number | null)[] =>
+    shapes.map(s => (s ? get(s) : null));
 
   const table = tableFromArrays({
     model_id:        modelIds,
@@ -159,6 +164,12 @@ async function insertEntities(
     triangle_count:      triCounts,
     unique_vertex_count: uniqVerts,
     mesh_part_count:     meshParts,
+    shape_volume:              doubles(s => s.volume),
+    shape_surface_area:        doubles(s => s.surfaceArea),
+    shape_largest_side:        doubles(s => s.largestSide),
+    shape_largest_upright:     doubles(s => s.largestUpright),
+    shape_top_area:            doubles(s => s.topArea),
+    shape_bottom_area:         doubles(s => s.bottomArea),
   });
 
   await insertArrowTable(db, conn, 'entities', table);

@@ -12,6 +12,7 @@
  *   loader.dispose();
  */
 
+import { ShapeMeter, type ShapeFacts } from './shape-facts.js';
 import { IfcAPI, REAL, REF, STRING, LABEL, ENUM, SET_BEGIN, SET_END, LINE_END } from 'web-ifc';
 import { IFC_GEOMETRY_TYPES } from './ifc-attr-names.generated.js';
 import type { RawRecord } from './tokenizer.js';
@@ -73,6 +74,8 @@ export interface GeomStats {
   uniqueVertexCount: number;
   /** Number of placed geometry parts composing this product's mesh. */
   meshPartCount: number;
+  /** Measured on the same mesh; null when it has no faces. */
+  shape: ShapeFacts | null;
 }
 
 export interface LoadResult {
@@ -290,6 +293,7 @@ export class IfcLoader {
           // times is not counted as N times the unique geometry.
           const seenGeometry = new Set<number>();
           const placed = flatMesh.geometries;
+          const meter = new ShapeMeter();
 
           for (let i = 0; i < placed.size(); i++) {
             const pg = placed.get(i);
@@ -322,6 +326,7 @@ export class IfcLoader {
               if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
               if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
             }
+            meter.addPart(verts, this.api!.GetIndexArray(ifcGeo.GetIndexData(), ifcGeo.GetIndexDataSize()), m);
             safeIfcDelete(ifcGeo);
           }
 
@@ -333,7 +338,7 @@ export class IfcLoader {
           // check looks for, and dropping the row would hide it.
           if (meshPartCount > 0 || minX <= maxX) {
             geomStats.set(flatMesh.expressID, {
-              vertexCount, triangleCount, uniqueVertexCount, meshPartCount,
+              vertexCount, triangleCount, uniqueVertexCount, meshPartCount, shape: meter.facts(),
             });
           }
         } finally {

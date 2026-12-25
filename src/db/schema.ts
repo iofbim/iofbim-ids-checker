@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS entities (
   -- instancing one geometry N times is not inflated N-fold.
   unique_vertex_count INTEGER,
   mesh_part_count     INTEGER,
+  -- Measured on the same mesh (parser/shape-facts.ts), in m³ and m². Openings are cut
+  -- out already. shape_volume is NULL when the mesh is not closed.
+  shape_volume              DOUBLE,
+  shape_surface_area        DOUBLE,
+  shape_largest_side        DOUBLE,
+  shape_largest_upright     DOUBLE,
+  shape_top_area            DOUBLE,
+  shape_bottom_area         DOUBLE,
   PRIMARY KEY (model_id, entity_id)
 );
 -- Heaviest-element and geometry-outlier queries scan on this ordering.

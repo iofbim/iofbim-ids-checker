@@ -784,6 +784,7 @@ export function extractFromRecords(
       entity.triangleCount = gs.triangleCount;
       entity.uniqueVertexCount = gs.uniqueVertexCount;
       entity.meshPartCount = gs.meshPartCount;
+      if (gs.shape) entity.shape = gs.shape;
     }
     entities.set(rec.id, entity);
   }
