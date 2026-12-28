@@ -702,3 +702,20 @@ describe('material property sets', () => {
     ]));
   });
 });
+
+describe('IfcApprovalRelationship', () => {
+  const approvals = ["#1=IFCAPPROVAL($,'A',$,$,$,$,$,$,$);", "#2=IFCAPPROVAL($,'B',$,$,$,$,$,$,$);", "#3=IFCAPPROVAL($,'C',$,$,$,$,$,$,$);"];
+  const links = (line: string): string[] =>
+    extract(makeIfc([...approvals, line])).triples.filter(t => t.subject === 9)
+      .map(t => `${t.predicate} ${t.object}`).sort();
+
+  it('IFC4: one relating approval, then all the related ones', () => {
+    expect(links("#9=IFCAPPROVALRELATIONSHIP('#3',$,#1,(#2,#3));"))
+      .toEqual(['relatedApproval 2', 'relatedApproval 3', 'relatingApproval 1']);
+  });
+
+  it('IFC2X3: the related approval first, the names last', () => {
+    expect(links("#9=IFCAPPROVALRELATIONSHIP(#1,#2,$,'Supersedes');"))
+      .toEqual(['relatedApproval 1', 'relatingApproval 2']);
+  });
+});

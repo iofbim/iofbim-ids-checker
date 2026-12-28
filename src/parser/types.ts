@@ -50,8 +50,10 @@
  *          so an IDS entity facet finds them.
  *   2.01 — app 2.0. Volume and areas measured on each element's mesh (shape-facts.ts).
  *          Mass is normalized to kilograms, the SI base unit; it was grams.
+ *   2.02 — IfcApprovalRelationship: which approval relates to which was swapped in IFC4,
+ *          where only a single related approval was read, and missing in IFC2X3.
  */
-export const PARSER_VERSION = '2.01';
+export const PARSER_VERSION = '2.02';
 
 import type { ShapeFacts } from './shape-facts.js';
 export type { ShapeFacts };

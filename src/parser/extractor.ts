@@ -607,9 +607,14 @@ const SYNTHETIC_RULES: Record<string, SyntheticRule[]> = {
   IFCCOMPLEXPROPERTY:       [{ argIndex: 3, predicate: 'hasProperty',   isList: true }],
 
   // Approval / constraint chains
+  //  IFC4+   args: [Name, Description, RelatingApproval, RelatedApprovals (SET)]
+  //  IFC2X3  args: [RelatedApproval, RelatingApproval, Description, Name]
+  // A name is never a reference, so the rules for one schema find nothing in the other.
   IFCAPPROVALRELATIONSHIP:  [
-    { argIndex: 2, predicate: 'relatedApproval',  isList: false },
-    { argIndex: 3, predicate: 'relatingApproval', isList: false },
+    { argIndex: 2, predicate: 'relatingApproval', isList: false },
+    { argIndex: 3, predicate: 'relatedApproval',  isList: true },
+    { argIndex: 0, predicate: 'relatedApproval',  isList: false },
+    { argIndex: 1, predicate: 'relatingApproval', isList: false },
   ],
 
   // Approval / constraint chains (end of section)
