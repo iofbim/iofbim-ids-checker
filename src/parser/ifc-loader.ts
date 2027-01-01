@@ -13,7 +13,7 @@
  */
 
 import { ShapeMeter, type ShapeFacts } from './shape-facts.js';
-import { IfcAPI, REAL, REF, STRING, LABEL, ENUM, SET_BEGIN, SET_END, LINE_END } from 'web-ifc';
+import { FromRawLineData, IfcAPI, type RawLineData, REAL, REF, STRING, LABEL, ENUM, SET_BEGIN, SET_END, LINE_END } from 'web-ifc';
 import { IFC_GEOMETRY_TYPES } from './ifc-attr-names.generated.js';
 import type { RawRecord } from './tokenizer.js';
 import type { TypedLine } from './typed-line.js';
@@ -162,6 +162,20 @@ export function argsToString(webIfcArgs: unknown[]): string {
   return webIfcArgs.map(argToString).join(',');
 }
 
+/** Lines read from web-ifc in one call. */
+const BATCH = 500;
+
+/** `GetLine` without reading the line a second time: that is half of what reading a file took. */
+function lineBuilders(api: InstanceType<typeof IfcAPI>, modelID: number): (raw: RawLineData) => unknown {
+  const schema = (api as unknown as { modelSchemaList: number[] }).modelSchemaList[modelID]!;
+  const builders = FromRawLineData[schema] as Record<number, (args: unknown[]) => { expressID?: number }>;
+  return (raw) => {
+    const line = builders[raw.type]!(raw.arguments);
+    line.expressID = raw.ID;
+    return line;
+  };
+}
+
 export class IfcLoader {
   private api: InstanceType<typeof IfcAPI> | null = null;
 
@@ -203,40 +217,59 @@ export class IfcLoader {
     const productIds: number[] = [];
     let lastPercent = 0;
 
+    // Most lines of a file are geometry. The type alone is cheap to ask for, so only the lines
+    // that are kept are read, once each and many at a time.
+    const names = new Map<number, string | null>();
+    /** Upper-case class name (what REL_HANDLERS and SYNTHETIC_RULES expect), null when it is skipped. */
+    const keptName = (type: number): string | null => {
+      let name = names.get(type);
+      if (name === undefined) {
+        const upper = this.api!.GetNameFromTypeCode(type).toUpperCase();
+        name = GEOMETRY_TYPES.has(upper) || PLACEMENT_TYPES.has(upper) ? null : upper;
+        names.set(type, name);
+      }
+      return name;
+    };
+    const fromRaw = lineBuilders(this.api, modelID);
+
+    const add = (raw: RawLineData): void => {
+      const typeName = keptName(raw.type);
+      if (typeName === null) return;
+      const record: RawRecord = { id: raw.ID, type: typeName, args: argsToString(raw.arguments) };
+
+      // Attach the typed line (named attributes) for entity field extraction.
+      // IfcRel* entities only feed triple extraction from `args` (ADR-009, PB-A).
+      if (!typeName.startsWith('IFCREL')) {
+        try {
+          const line = fromRaw(raw);
+          if (line && typeof line === 'object') {
+            record.line = line as TypedLine;
+            if ((line as { Representation?: unknown }).Representation) productIds.push(raw.ID);
+          }
+        } catch {
+          // Typed read failed — entity falls back to no enriched fields.
+        }
+      }
+      records.push(record);
+    };
+    let batch: number[] = [];
+    const flush = (): void => {
+      const ids = batch;
+      batch = [];
+      let lines: RawLineData[] | null = null;
+      try { lines = this.api!.GetRawLinesData(modelID, ids); } catch { /* one bad line: read them apart */ }
+      ids.forEach((id, k) => {
+        // Malformed or unsupported line — skip silently
+        try { add(lines ? lines[k]! : this.api!.GetRawLineData(modelID, id)); } catch { /* as above */ }
+      });
+    };
+
     for (let i = 0; i < total; i++) {
       const expressID = allLines.get(i);
-      try {
-        const raw = this.api.GetRawLineData(modelID, expressID);
-        // GetNameFromTypeCode returns Pascal case (e.g. "IfcRelAggregates").
-        // All downstream code (REL_HANDLERS, SYNTHETIC_RULES, geometry sets) expects
-        // upper-case type names, so normalise here.
-        const typeName = this.api.GetNameFromTypeCode(raw.type).toUpperCase();
-
-        // Skip geometry and placement types — same as geometry-filter.ts
-        if (GEOMETRY_TYPES.has(typeName) || PLACEMENT_TYPES.has(typeName)) continue;
-
-        const argsStr = argsToString(raw.arguments);
-        const record: RawRecord = { id: expressID, type: typeName, args: argsStr };
-
-        // Attach the typed line (named attributes) for entity field extraction.
-        // IfcRel* entities only feed triple extraction from `args`, so skip the
-        // extra GetLine call for them (ADR-009, PB-A).
-        if (!typeName.startsWith('IFCREL')) {
-          try {
-            const line = this.api.GetLine(modelID, expressID);
-            if (line && typeof line === 'object') {
-              record.line = line as TypedLine;
-              if ((line as { Representation?: unknown }).Representation) productIds.push(expressID);
-            }
-          } catch {
-            // Typed read failed — entity falls back to no enriched fields.
-          }
-        }
-
-        records.push(record);
-      } catch {
-        // Malformed or unsupported line — skip silently
-      }
+      let kept = true;
+      try { kept = keptName(this.api.GetLineType(modelID, expressID) as number) !== null; } catch { /* reading it decides */ }
+      if (kept) batch.push(expressID);
+      if (batch.length >= BATCH) flush();
 
       if (onProgress) {
         const pct = Math.floor((i / total) * 90);
@@ -246,6 +279,7 @@ export class IfcLoader {
         }
       }
     }
+    flush();
 
     // Compute world bounding boxes while the model is still open. This meshes
     // each product's geometry (CPU-heavy) but is the only reliable source of a
