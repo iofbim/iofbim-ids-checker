@@ -2,11 +2,12 @@
  * Web Worker for large IFC file parsing via web-ifc WASM.
  *
  * Protocol (main thread → worker):
- *   { type: 'parse', buffer: ArrayBuffer, filename: string, bimUseProfile?: BimUseProfileId, wasmPath?: string }
+ *   { type: 'parse', buffer: ArrayBuffer, filename: string, bimUseProfile?: BimUseProfileId, wasmPath?: string, modelId?: string }
  *
  * Protocol (worker → main thread):
  *   { type: 'progress', percent: number, entitiesParsed: number }
  *   { type: 'done', entities: [id, entity][], triples: Triple[], schema: string, filename: string }
+ *   { type: 'tables', prepared: PreparedTables | null }   after 'done', only when a modelId was given
  *   { type: 'error', message: string }
  */
 
@@ -14,6 +15,7 @@ import { IfcLoader } from './ifc-loader.js';
 import { extractFromRecords } from './extractor.js';
 import type { BimUseProfileId } from './bim-use-filter.js';
 import type { Triple } from './types.js';
+import { prepareTables, type PreparedTables } from '../db/tables.js';
 
 interface ParseMessage {
   type: 'parse';
@@ -21,12 +23,14 @@ interface ParseMessage {
   filename: string;
   bimUseProfile?: BimUseProfileId;
   wasmPath?: string;
+  /** The id its database rows are to have. */
+  modelId?: string;
 }
 
 self.onmessage = async (ev: MessageEvent<ParseMessage>) => {
   if (ev.data.type !== 'parse') return;
 
-  const { buffer, filename, bimUseProfile = 'learning', wasmPath } = ev.data;
+  const { buffer, filename, bimUseProfile = 'learning', wasmPath, modelId } = ev.data;
 
   try {
     const loader = new IfcLoader();
@@ -49,6 +53,13 @@ self.onmessage = async (ev: MessageEvent<ParseMessage>) => {
     const entityEntries = [...entities.entries()];
     const triplesArr: Triple[] = triples;
     self.postMessage({ type: 'done', entities: entityEntries, triples: triplesArr, schema, filename });
+
+    // The model is on its way already; these are for the database, which is filled later.
+    if (modelId === undefined) return;
+    let prepared: PreparedTables | null = null;
+    try { prepared = prepareTables({ modelId, entities, triples, schema }); } catch { /* made by whoever fills the database */ }
+    const buffers = Object.values(prepared?.tables ?? {}).flatMap(b => (b ? [b.buffer as ArrayBuffer] : []));
+    self.postMessage({ type: 'tables', prepared }, { transfer: buffers });
   } catch (err) {
     self.postMessage({ type: 'error', message: String(err) });
   }
