@@ -14,7 +14,7 @@
 import { IfcLoader } from './ifc-loader.js';
 import { extractFromRecords } from './extractor.js';
 import type { BimUseProfileId } from './bim-use-filter.js';
-import type { Triple } from './types.js';
+import type { IfcEntity, Triple } from './types.js';
 import { prepareTables, type PreparedTables } from '../db/tables.js';
 
 interface ParseMessage {
@@ -26,6 +26,12 @@ interface ParseMessage {
   /** The id its database rows are to have. */
   modelId?: string;
 }
+
+/**
+ * What was parsed last, for an app whose own worker imports this one and has more to do with
+ * it, such as saving it. Kept only when a modelId was given: whoever gives one ends the worker.
+ */
+export let parsed: { entities: [number, IfcEntity][]; triples: Triple[]; schema: string } | null = null;
 
 self.onmessage = async (ev: MessageEvent<ParseMessage>) => {
   if (ev.data.type !== 'parse') return;
@@ -56,6 +62,7 @@ self.onmessage = async (ev: MessageEvent<ParseMessage>) => {
 
     // The model is on its way already; these are for the database, which is filled later.
     if (modelId === undefined) return;
+    parsed = { entities: entityEntries, triples: triplesArr, schema };
     let prepared: PreparedTables | null = null;
     try { prepared = prepareTables({ modelId, entities, triples, schema }); } catch { /* made by whoever fills the database */ }
     const buffers = Object.values(prepared?.tables ?? {}).flatMap(b => (b ? [b.buffer as ArrayBuffer] : []));
