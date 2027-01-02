@@ -6,7 +6,9 @@
  *
  * Protocol (worker → main thread):
  *   { type: 'progress', percent: number, entitiesParsed: number }
+ *   { type: 'part', entities: [id, entity][], triples: Triple[] }   before 'done', only when a modelId was given
  *   { type: 'done', entities: [id, entity][], triples: Triple[], schema: string, filename: string }
+ *       with a modelId: what the parts left over
  *   { type: 'tables', prepared: PreparedTables | null }   after 'done', only when a modelId was given
  *   { type: 'error', message: string }
  */
@@ -15,6 +17,7 @@ import { IfcLoader } from './ifc-loader.js';
 import { extractFromRecords } from './extractor.js';
 import type { BimUseProfileId } from './bim-use-filter.js';
 import type { IfcEntity, Triple } from './types.js';
+import { inParts } from './in-parts.js';
 import { prepareTables, type PreparedTables } from '../db/tables.js';
 
 interface ParseMessage {
@@ -58,7 +61,11 @@ self.onmessage = async (ev: MessageEvent<ParseMessage>) => {
 
     const entityEntries = [...entities.entries()];
     const triplesArr: Triple[] = triples;
-    self.postMessage({ type: 'done', entities: entityEntries, triples: triplesArr, schema, filename });
+    // Unpacking a large model takes the receiver a second, in one go if it comes in one message.
+    const parts = modelId === undefined ? [{ entities: entityEntries, triples: triplesArr }] : inParts(entityEntries, triplesArr);
+    parts.forEach((part, i) => {
+      self.postMessage(i < parts.length - 1 ? { type: 'part', ...part } : { type: 'done', ...part, schema, filename });
+    });
 
     // The model is on its way already; these are for the database, which is filled later.
     if (modelId === undefined) return;
